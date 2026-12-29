@@ -11,7 +11,7 @@ arch=$(uname -m)
 target=$arch
 if [[ ${1:-} == --universal ]]; then
     target=universal2
-    xcrun lipo -verify_arch arm64 x86_64 "$(python3 -c 'import os,sys;print(os.path.realpath(sys.executable))')"
+    xcrun lipo "$(python3 -c 'import os,sys;print(os.path.realpath(sys.executable))')" -verify_arch arm64 x86_64
 fi
 python3 -c 'import platform,sys
 if sys.version_info[:2] != (3,12) or platform.machine() != sys.argv[1]:
@@ -98,7 +98,7 @@ if [[ $target == universal2 ]]; then
     # Validate both slices of every executable, interpreter extension and library.
     while IFS= read -r -d '' file; do
         if file -b "$file" | grep -q 'Mach-O'; then
-            xcrun lipo -verify_arch x86_64 arm64 "$file" || { echo "Missing slice in $file"; exit 1; }
+            xcrun lipo "$file" -verify_arch x86_64 arm64 || { echo "Missing slice in $file"; exit 1; }
         fi
     done < <(find "$app" -type f -print0)
 fi
