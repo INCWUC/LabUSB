@@ -8,6 +8,11 @@ if [[ "$(uname -s)" != Darwin ]]; then
     exit 1
 fi
 arch=$(uname -m)
+target=$arch
+if [[ ${1:-} == --universal ]]; then
+    target=universal2
+    xcrun lipo -verify_arch arm64 x86_64 "$(python3 -c 'import os,sys;print(os.path.realpath(sys.executable))')"
+fi
 python3 -c 'import platform,sys
 if sys.version_info[:2] != (3,12) or platform.machine() != sys.argv[1]:
     sys.exit("Use a Python 3.12 interpreter matching your runner architecture")' "$arch"
@@ -23,11 +28,20 @@ mkdir -p "$res/ThirdParty" "$app/Contents/MacOS" "$host" "$work/LabUSB.iconset" 
 cp mac/packaging/Info.plist "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"
 version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist")
-dest="$root/dist/LabUSB-Mac-$arch-$version.zip"
+dest="$root/dist/LabUSB-Mac-$target-$version.zip"
 
 # Build the SwiftUI frontend directly with the macOS SDK, no Xcode project needed.
-xcrun swiftc -O -swift-version 5 -parse-as-library -target "$arch-apple-macosx13.0" \
-    mac/native/*.swift -o "$app/Contents/MacOS/LabUSB"
+compile_ui() {
+    xcrun swiftc -O -swift-version 5 -parse-as-library -target "$1-apple-macosx13.0" \
+        mac/native/*.swift -o "$2"
+}
+if [[ $target == universal2 ]]; then
+    compile_ui arm64 "$work/ui-arm64"
+    compile_ui x86_64 "$work/ui-x86_64"
+    xcrun lipo -create "$work/ui-arm64" "$work/ui-x86_64" -output "$app/Contents/MacOS/LabUSB"
+else
+    compile_ui "$arch" "$app/Contents/MacOS/LabUSB"
+fi
 xcrun swift mac/packaging/Icon.swift "$work/LabUSB.iconset"
 iconutil -c icns "$work/LabUSB.iconset" -o "$res/LabUSB.icns"
 
@@ -42,7 +56,11 @@ iconutil -c icns "$work/LabUSB.iconset" -o "$res/LabUSB.icns"
     cp "$archive" "$res/ThirdParty/"
     cd libusb-1.0.30
     cp COPYING "$res/ThirdParty/libusb-COPYING.txt"
-    ./configure --quiet --disable-static --enable-shared --prefix="$work/usb"
+    if [[ $target == universal2 ]]; then
+        export CFLAGS="-O2 -arch arm64 -arch x86_64"
+        export LDFLAGS="-arch arm64 -arch x86_64"
+    fi
+    ./configure --quiet --disable-dependency-tracking --disable-static --enable-shared --prefix="$work/usb"
     make -s -j 3
     make -s install
     mkdir "$work/dylibs"
@@ -66,7 +84,7 @@ DYLD_LIBRARY_PATH="$work/dylibs" DYLD_FALLBACK_LIBRARY_PATH="$work/dylibs" \
 
 export PYINSTALLER_CONFIG_DIR="$work/pyinstaller-data"
 "$py" -m PyInstaller --log-level WARN --onedir --console --name labusb-host \
-    --target-architecture "$arch" --distpath "$work/frozen" --specpath "$work" \
+    --target-architecture "$target" --distpath "$work/frozen" --specpath "$work" \
     --workpath "$work/analysis" --paths "$root/mac" \
     --add-binary "$work/dylibs/libusb-1.0.dylib:." "$root/mac/worker.py"
 
@@ -76,6 +94,14 @@ mv "$work/frozen/labusb-host/_internal" "$res/Runtime"
 mv "$work/frozen/labusb-host/labusb-host" "$host/labusb-host"
 ln -s ../../Resources/Runtime "$host/_internal"
 test -r "$host/_internal/libusb-1.0.dylib"
+if [[ $target == universal2 ]]; then
+    # Validate both slices of every executable, interpreter extension and library.
+    while IFS= read -r -d '' file; do
+        if file -b "$file" | grep -q 'Mach-O'; then
+            xcrun lipo -verify_arch x86_64 arm64 "$file" || { echo "Missing slice in $file"; exit 1; }
+        fi
+    done < <(find "$app" -type f -print0)
+fi
 codesign --verify --strict "$host/_internal/libusb-1.0.dylib"
 codesign --verify --strict "$host/labusb-host"
 codesign --force --sign - --timestamp=none "$app"
