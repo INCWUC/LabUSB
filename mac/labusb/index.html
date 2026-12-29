@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LabUSB · Mac 共享端</title>
+  <link rel="stylesheet" href="/panel.css">
+  <script src="/panel.js" defer></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#086e65"/>
+    <path fill="none" stroke="#d8fff4" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M6 18h5l4-10 6 20 4-10h5"/>
+  </svg>LabUSB <small>Mac 共享端</small></div>
+  <div class="status" id="status" role="status">准备就绪</div>
+</div></header>
+<main class="wrap">
+  <div class="intro"><h1>USB 设备共享</h1>
+  <p>选择连接在 Mac 上的设备，供局域网内的一台 Windows 电脑使用。</p></div>
+  <div id="notice" role="alert" hidden></div>
+  <p id="scanError" class="warning" role="status" hidden></p>
+  <div class="layout">
+    <section class="card inventory">
+      <div class="bar heading"><h2>本机设备 <span id="count"></span></h2>
+        <button id="scan" class="plain"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-1.8 6M20 5v6h-6"/></svg>刷新列表</button>
+      </div>
+      <div class="tools">
+        <input type="search" id="filter" placeholder="搜索名称、VID、PID 或 USB 位置" aria-label="搜索 USB 设备">
+        <label><input type="checkbox" id="sharedOnly">仅看已共享</label>
+      </div>
+      <div class="headers"><span>设备名称与硬件 ID</span><span>接口信息</span><span>共享状态</span></div>
+      <div id="devices" aria-label="USB 设备列表"></div>
+      <div id="empty">正在读取 USB 设备…</div>
+      <div id="noMatch" hidden>没有匹配的设备。<button class="plain" id="clear">清除筛选</button></div>
+      <div class="summary"><span id="selected">已选 0 台</span><span id="connected">已连接 0 台</span></div>
+    </section>
+    <aside class="card">
+      <h2>连接设置</h2>
+      <label class="discover"><input type="checkbox" id="discover">局域网发现 <small id="macCode"></small></label>
+      <div id="discoveryBox" hidden>
+        <select id="peerList" aria-label="已发现的 Windows 电脑"></select>
+        <p id="discoveryHint"></p>
+      </div>
+      <label for="peer">允许连接的 Windows 地址</label>
+      <input id="peer" inputmode="decimal" autocomplete="off" placeholder="例如 192.168.1.25" maxlength="15">
+      <p id="peerHint">在 Windows 端打开 LabUSB，查看本机 IPv4 地址。</p>
+      <div class="address" id="addressBox" hidden>
+        <span>在 Windows 端填写此 Mac 地址</span>
+        <div class="bar"><strong id="address"></strong><button class="plain" id="copy">复制</button></div>
+      </div>
+      <button id="apply" class="primary" disabled>开始共享</button>
+      <button id="stop" hidden>停止全部共享</button>
+      <p class="caution" id="caution">请仅在可信局域网使用。连接期间，Windows 将独占整台 USB 设备。</p>
+    </aside>
+  </div>
+  <details><summary>使用提示</summary>
+    <p>开始共享后，在 Windows 端填入 Mac 地址并刷新，勾选一台或多台设备后连接。新插入的设备需要在此勾选并更新共享。</p>
+    <p>若设备被占用，先退出 Mac 上正在使用它的应用。键鼠、USB 网卡和存储设备在连接后会离开 Mac，请保留备用输入和网络，并先推出已挂载的磁盘。</p>
+    <p>读写量从本次开始共享该设备时累计，反映 USB 有效数据，不含网络包头。失败次数也包含驱动枚举时设备拒绝的请求。</p>
+    <p>正常退出前请先在 Windows 上结束读写并断开连接。Windows 无响应时，可在这里单独收回设备。关闭页面后仍会检查拔插，按终端 Control+C 可退出服务。</p>
+  </details>
+</main>
+</body>
+</html>
