@@ -71,4 +71,4 @@ python -B package_release.py
 
 ## 技术与第三方组件
 
-参考 [Linux USB/IP 协议](https://docs.kernel.org/usb/usbip_protocol.html)。Windows 客户端调用独立安装的 [usbip-win2](https://github.com/vadimgrn/usbip-win2)，命令格式按 0.9.8.1 验证。Mac 应用的 `Contents/Resources/ThirdParty` 收录 Python、PyInstaller、python-libusb1 和 libusb 的许可信息及相应的库源码。构建流程见 [mac/build-app.sh](mac/build-app.sh) 和 [GitHub Actions](https://github.com/INCWUC/LabUSB/actions)。
+参考 [Linux USB/IP 协议](https://docs.kernel.org/usb/usbip_protocol.html)。Windows 客户端调用独立安装的 [usbip-win2](https://github.com/vadimgrn/usbip-win2)，命令格式按 0.9.8.1 验证。Mac 应用的 `Contents/Resources/ThirdParty` 收录 Python、PyInstaller、python-libusb1 和 libusb 的许可信息及相应的库源码。Python 运行时带有 [OpenSSL 3](https://github.com/openssl/openssl)，发布 Mac 压缩包时在应用旁附上 [OpenSSL 许可证](docs/OpenSSL-LICENSE.txt)。构建流程见 [mac/build-app.sh](mac/build-app.sh) 和 [GitHub Actions](https://github.com/INCWUC/LabUSB/actions)。
