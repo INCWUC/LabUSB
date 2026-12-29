@@ -119,4 +119,5 @@ codesign --verify --strict --deep "$probe/LabUSB.app"
         "$probe/LabUSB.app/Contents/MacOS/LabUSB" --self-test
 )
 cp "$work/release.zip" "$dest"
+zip -qj "$dest" "$root/docs/OpenSSL-LICENSE.txt"
 shasum -a 256 "$dest"

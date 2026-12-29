@@ -10,11 +10,13 @@
 
 | 电脑 | 文件 | 首次使用 |
 | --- | --- | --- |
-| Mac，Apple 芯片 | `LabUSB-Mac-arm64-0.3.0.zip` | 解压，把 LabUSB.app 拖进「应用程序」 |
-| Mac，Intel 处理器 | `LabUSB-Mac-x86_64-0.3.0.zip` | 解压，把 LabUSB.app 拖进「应用程序」 |
-| Windows 10/11 x64 | `LabUSB-Windows-0.3.0.zip` | 解压并运行 LabUSB.exe |
+| Mac，Apple 芯片或 Intel（推荐） | [Mac 通用版](https://github.com/INCWUC/LabUSB/releases/download/v0.3.0/LabUSB-Mac-universal2-0.3.0.zip) | 解压，把 LabUSB.app 拖进「应用程序」 |
+| Mac，仅 Intel 处理器 | [Intel 精简包](https://github.com/INCWUC/LabUSB/releases/download/v0.3.0/LabUSB-Mac-x86_64-0.3.0.zip) | 与通用版功能相同，任选一个 |
+| Windows 10/11 x64 | [Windows 客户端](https://github.com/INCWUC/LabUSB/releases/download/v0.3.0/LabUSB-Windows-0.3.0.zip) | 解压并运行 LabUSB.exe |
 
 Mac 在「关于本机」查看芯片类型。应用使用 SwiftUI 与 AppKit，内置独立的 USB 服务、Python 运行时和 libusb。**Mac 无需安装 Python、Homebrew 或其他运行环境。** 关闭主窗口后应用仍在菜单栏运行。
+
+通用版的主程序、USB 服务和内置库都已校验 arm64 与 x86_64 架构。解压后的启动自检在 Intel Mac 构建机上完成，Apple 芯片版本尚未在对应机器上运行验证。
 
 Mac 版采用本地临时签名，未经 Apple Developer ID 签名或公证，Windows 客户端也未签名。系统可能提示无法验证开发者。请核对项目来源和发布页中的 SHA-256，按 [Apple 的应用安全说明](https://support.apple.com/zh-cn/102445) 决定是否打开。无需关闭 SIP、Gatekeeper 或 Windows 签名验证。
 
@@ -55,6 +57,8 @@ Windows 客户端示例，图中设备与地址为模拟数据。
 ```bash
 bash mac/build-app.sh
 ```
+
+如需同时支持两种处理器，使用带双架构的 Python 3.12，再执行 `bash mac/build-app.sh --universal`。构建时会逐一检查应用内所有 Mach-O 文件的两种架构。
 
 **Windows** 在仓库根目录运行 PowerShell。编译使用系统的 .NET Framework 4.x C# 编译器。最后三个 Python 命令用于回环联调和打包。
 
