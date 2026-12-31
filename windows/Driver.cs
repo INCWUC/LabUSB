@@ -101,7 +101,8 @@ namespace LabUsb
                 if (current != null) throw new InvalidOperationException("该设备已被连接，请刷新。");
                 string local;
                 var latest = await Task.Run(() => query == null ? UsbIp.Query(host, out local) : query(host));
-                if (device.Offline || !latest.Any(x => x.Matches(device) && x.Name == device.Name))
+                if (device.Offline || !latest.Any(x => x.Matches(device) &&
+                    (device.ScopedBus || x.Name == device.Name)))
                     throw new InvalidOperationException("共享会话或设备已变化，未连接，请重新勾选。");
                 await run("attach --once -r " + host + " -b " + device.Bus);
             }

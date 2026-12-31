@@ -38,7 +38,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         other.getProductID.return_value = 0x6011
         self.ctx.getDeviceIterator.return_value = [self.raw, other]
         devices = self.hw.scan()
-        export = Exporter(self.hw, devices, "127.0.0.1")
+        self.exporter = export = Exporter(self.hw, devices, "127.0.0.1")
         server = await asyncio.start_server(export.accept, "127.0.0.1", 0)
         self.address = server.sockets[0].getsockname()
         self.addAsyncCleanup(server.wait_closed)

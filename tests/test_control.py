@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from labusb.control import Control, lan_address, route_to
 from labusb.model import Device
+from labusb.server import bus_id
 
 
 HOST = "127.0.0.1"
@@ -157,7 +158,8 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs("labusb", "ERROR"):
             reader, writer = await asyncio.open_connection(*address)
             try:
-                writer.write(bytes.fromhex("0111 8003 00000000") + b"1-1".ljust(32, b"\0"))
+                bus = bus_id(1, self.control.export.share_id).encode()
+                writer.write(bytes.fromhex("0111 8003 00000000") + bus.ljust(32, b"\0"))
                 self.assertEqual(await asyncio.wait_for(reader.readexactly(8), 3),
                                  bytes.fromhex("0111 0003 00000003"))
             finally:

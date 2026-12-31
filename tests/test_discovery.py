@@ -94,7 +94,7 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         request = dict(action="apply", selected=["fixed"], peer="192.168.0.8", version=1)
         source = BytesIO(b'bad\n{"action":"scan"}\n' + json.dumps(request).encode() + b'\n')
         with patch("labusb.control.route_to", return_value=HOST), \
-                patch("labusb.control.secrets.token_hex", return_value="fixed"):
+                patch("labusb.control.secrets.token_hex", side_effect=["fixed", "0123456789abcdef"]):
             await serve(c, source, output, discovery=False)
         bad, scanned, shared = map(json.loads, output.getvalue().splitlines())
         self.assertFalse(bad["ok"])

@@ -283,6 +283,125 @@ Port 12: device in use at Full Speed(12Mbps)
             }
         }
 
+        const string Suffix = ".001.035.069.103.137.171";
+        static Snapshot Scoped(bool imported)
+        {
+            var state = Sample(Session);
+            foreach (var d in state.Shared) d.Bus += Suffix;
+            if (imported) state.Ports.Add(new Device { Bus = "1-1" + Suffix, Vid = "1ABC", Pid = "0001", Port = 2 });
+            return state;
+        }
+
+        static void ReconnectRules()
+        {
+            var before = Scoped(true);
+            var first = before.Shared[0];
+            var retry = new Reconnect();
+            Check(first.ScopedBus && first.Slot == "1-1" &&
+                new Device { Session = Session, Bus = "1-65535" + Suffix }.ScopedBus, "0.4 bus range and display label");
+            Check(new[] { "1-1", "1-01" + Suffix, "1-0" + Suffix, "1-65536" + Suffix, "1-1" + Suffix + ".0",
+                "1-1" + Suffix.Replace("171", "172"), "1-1" + Suffix.Replace("001", "1") }
+                .All(bus => !new Device { Bus = bus, Session = Session }.ScopedBus), "reject mismatched or malformed session suffix");
+            Check(!retry.Register(Host, Sample(Session).Shared[0], before) &&
+                !retry.Register(Host, first, Scoped(false)) &&
+                !retry.Register(Host, first, new Snapshot { Ports = before.Ports }), "no legacy, missing port or unconfirmed enrollment");
+            var calls = new List<string>();
+            var latest = Scoped(false);
+            latest.Shared[0].Name = "改名后的仪器";
+            Driver.Change(Host, first, true, s => { calls.Add(s); return Task.FromResult(""); },
+                _ => latest.Shared).GetAwaiter().GetResult();
+            Check(calls.Last().EndsWith("-b 1-1" + Suffix), "alias changes preserve exact scoped bus in CLI");
+            Check(Driver.Ports(Host, Ports.Replace("3240/1-1", "3240/1-1" + Suffix)).Single().Bus == first.Bus,
+                "driver port parser retains full session-bound bus");
+
+            retry.Register(Host, first, before);
+            retry.Observe(Host, latest, 0);
+            Check(retry.Next(Host, latest, 4999) == null && retry.Next(Host, latest, 5000).Matches(first),
+                "initial delay and no accidental selection of another identical product");
+            Check(retry.Next(Host, new Snapshot { Shared = latest.Shared }, 5000) == null &&
+                retry.Next(Host, new Snapshot { Ports = latest.Ports }, 5000) == null &&
+                retry.Next("192.168.0.12", latest, 5000) == null, "no retry without both live snapshots and matching host");
+            retry.Attempt(first, 5000);
+            Check(retry.Next(Host, latest, 19999) == null && retry.Next(Host, latest, 20000) != null, "15-second backoff");
+            retry.Attempt(first, 20000);
+            Check(retry.Next(Host, latest, 64999) == null && retry.Next(Host, latest, 65000) != null, "45-second backoff");
+            retry.Attempt(first, 65000);
+            Check(retry.Next(Host, latest, 1000000) == null && retry.Count == 0, "retry limit");
+            retry.Register(Host, first, before);
+            retry.Observe(Host, Sample(OtherSession), 0);
+            Check(retry.Count == 0, "restart retires enrollment");
+            retry.Register(Host, first, before);
+            retry.Observe(Host, Sample(Session, 0), 0);
+            Check(retry.Count == 0, "withdrawn sharing retires enrollment");
+            retry.Register(Host, first, before);
+            latest.Shared[0].Pid = "0002";
+            retry.Observe(Host, latest, 0);
+            Check(retry.Count == 0, "product change retires enrollment");
+        }
+
+        static void ReconnectWindow()
+        {
+            var temp = Path.Combine(Environment.CurrentDirectory, "LabUSB.Tests-" + Guid.NewGuid().ToString("N"));
+            var store = new RecentAddress(temp);
+            bool attached = false, online = true, confirm = true;
+            long time = 0;
+            var changes = new List<string>();
+            var window = new Dashboard(store,
+                (ip, automatic) => Task.FromResult(online ? Scoped(attached) :
+                    new Snapshot { Local = "192.168.0.28", Ports = new List<Device>(), QueryError = "offline" }),
+                (ip, d, adding) => {
+                    changes.Add((adding ? "+" : "-") + d.Slot);
+                    attached = confirm && adding;
+                    return Task.FromResult(0);
+                }, () => time);
+            var root = (Grid)window.Content;
+            var host = (TextBox)root.FindName("Host");
+            var list = (ListBox)root.FindName("Devices");
+            var enable = (CheckBox)root.FindName("Reconnect");
+            var auto = (CheckBox)root.FindName("Automatic");
+            var detach = (Button)root.FindName("Detach");
+            Action<bool?> manual = add => window.Execute(add).GetAwaiter().GetResult();
+            Action tick = () => { time += 5000; window.Execute(null, true).GetAwaiter().GetResult(); };
+            try
+            {
+                host.Text = Host;
+                manual(null);
+                list.SelectedIndex = 0;
+                manual(true);
+                Check(enable.IsEnabled && enable.IsChecked == false && attached, "reconnect off by default");
+                enable.IsChecked = true;
+                attached = false; tick(); tick();
+                Check(auto.IsChecked == true && changes.Count == 1, "opt-in enables polling, never adopts previous connections");
+                confirm = false; manual(true); tick(); tick();
+                Check(changes.Count == 2, "unconfirmed manual attach cannot authorize retries");
+                confirm = true; manual(true);
+                Check(((Device)list.SelectedItem).Armed, "manual attach and matching port enroll device");
+                attached = false; online = false; tick(); tick();
+                Check(changes.Count == 3 && detach.IsEnabled && (string)detach.Content == "取消重连",
+                    "offline preserves manual cancellation without issuing imports");
+                manual(false); online = true; tick(); tick();
+                Check(changes.Count == 3 && !((Device)list.SelectedItem).Armed, "offline cancellation does not call the driver");
+                manual(true); attached = false; tick(); tick(); tick();
+                Check(changes.Count == 5 && changes.All(s => s == "+1-1") && attached &&
+                    ((Device)list.SelectedItem).Connected, "only the explicitly enrolled device returns after a drop");
+                manual(false); tick(); tick();
+                Check(changes.Count == 6 && !attached && changes.Last() == "-1-1", "manual disconnect cancels reconnect");
+                manual(true); attached = false; tick(); auto.IsChecked = false; auto.IsChecked = true; tick(); tick();
+                Check(changes.Count == 7 && enable.IsChecked == false, "turning off refresh cancels retries");
+                enable.IsChecked = true; list.SelectedIndex = 0; manual(true); attached = false; tick();
+                host.Text = "192.168.0.12"; host.Text = Host; manual(null); enable.IsChecked = true; tick(); tick();
+                Check(changes.Count == 8 && !attached, "changing host clears reconnect permissions");
+            }
+            finally
+            {
+                auto.IsChecked = false;
+                store.Store(null);
+                string appFolder = Path.Combine(temp, "LabUSB");
+                if (Directory.Exists(appFolder)) Directory.Delete(appFolder);
+                if (Directory.Exists(temp)) Directory.Delete(temp);
+            }
+        }
+
         static void Render(List<Device> items, bool preview)
         {
             var window = new Dashboard();
@@ -297,6 +416,8 @@ Port 12: device in use at Full Speed(12Mbps)
             ((Button)root.FindName("Download")).Visibility = Visibility.Collapsed;
             ((System.Windows.Shapes.Ellipse)root.FindName("Lamp")).Fill = Brushes.SeaGreen;
             var list = (ListBox)root.FindName("Devices");
+            foreach (var d in items) d.Bus += Suffix;
+            ((CheckBox)root.FindName("Reconnect")).IsEnabled = true;
             items[0].Port = 2;
             items.ForEach(d => d.StatusKnown = true);
             window.SetList(items, "", "");
@@ -343,6 +464,8 @@ Port 12: device in use at Full Speed(12Mbps)
                 DiscoveryChecks();
                 DriverLogic(records).GetAwaiter().GetResult();
                 RefreshLogic();
+                ReconnectRules();
+                ReconnectWindow();
                 Render(records, args.Contains("--preview"));
                 Console.WriteLine("All {0} checks passed.", passed);
                 return 0;

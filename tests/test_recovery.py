@@ -7,7 +7,8 @@ from dataclasses import replace
 from unittest.mock import Mock, patch
 
 from labusb.control import Control
-from labusb.server import MAX_PENDING
+from labusb.server import INLINE_LIMIT, MAX_PENDING, Session, Traffic, bus_id
+from labusb.model import Reply, Request
 
 if __package__:
     from .test_server import Backend, DEVICES, TIMEOUT, close, read, submit, unlink
@@ -44,9 +45,10 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(close, writer)
         return reader, writer
 
-    async def attach(self, slot, status=0):
+    async def attach(self, slot, status=0, bus=None):
         reader, writer = await self.connect()
-        writer.write(struct.pack("!HHI32s", 0x111, 0x8003, 0, f"1-{slot}".encode()))
+        bus = bus or bus_id(slot, self.control.export.share_id).encode()
+        writer.write(struct.pack("!HHI32s", 0x111, 0x8003, 0, bus))
         self.assertEqual(await read(reader, 8), struct.pack("!HHI", 0x111, 3, status))
         if not status:
             return reader, writer, await read(reader, 312)
@@ -69,9 +71,101 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_restart_rotates_generation_for_devlist_and_import(self):
         first = await self.check_generation()
+        stale = bus_id(1, first.decode()).encode()
         await self.change("stop")
         await self.apply()
+        await self.attach(1, status=4, bus=stale)
+        await self.attach(1, status=4, bus=b"1-1")
         self.assertNotEqual(await self.check_generation(), first)
+
+    def test_full_slot_range_fits_the_wire_field(self):
+        key = "0123456789abcdef"
+        self.assertEqual(bus_id(1, key), "1-1.001.035.069.103.137.171")
+        self.assertEqual(len(bus_id(65535, key).encode("ascii")), 31)
+
+    async def test_renaming_a_connected_device_only_changes_its_list_label(self):
+        reader, writer, before = await self.attach(1)
+        token = self.tokens[0]
+        label = "左侧示波器 · A"
+        changed = await self.change("rename", token=token, alias=f"  {label} ")
+        row = changed["devices"][0]
+        self.assertEqual(row["alias"], label)
+        self.assertEqual(row["name"], DEVICES[0].name)
+        self.assertTrue(row["connected"])
+        self.assertEqual(changed["devices"][1]["alias"], "")
+        listing, query = await self.connect()
+        query.write(bytes.fromhex("0111 8005 00000000"))
+        await read(listing, 12)
+        after = await read(listing, 312)
+        self.assertTrue(after[:256].rstrip(b"\0").endswith(b"/" + label.encode()))
+        self.assertEqual(after[256:], before[256:])
+        writer.write(submit(1, 4, 0, 3) + b"abc")
+        await self.completion(reader, 4, 3)
+        self.assertEqual(self.hw.handles["A"].calls[-1].payload, b"abc")
+        cleared = await self.change("rename", token=token, alias="")
+        self.assertEqual(cleared["devices"][0]["alias"], "")
+
+    async def test_alias_follows_current_attachment_through_reshare_only(self):
+        await self.change("stop")
+        name = "仪" * 32
+        state = await self.change("rename", token=self.tokens[0], alias=name)
+        self.assertEqual(state["devices"][0]["alias"], name)
+        await self.apply()
+        _, _, desc = await self.attach(1)
+        self.assertIn(name.encode(), desc[:256])
+        self.hw.scan.return_value = [replace(DEVICES[0]), DEVICES[1]]
+        refreshed = await self.change("scan")
+        self.assertEqual(refreshed["devices"][0]["alias"], "")
+        self.assertFalse(self.control.export.aliases)
+        with self.assertRaises(ValueError):
+            await self.change("rename", token=self.tokens[0], alias="old")
+
+    async def test_invalid_alias_does_not_mutate_selection_or_version(self):
+        for invalid in (None, 12, "A/B", "A\\B", "A\nB", "a\x00", "测" * 33, "\u202eA"):
+            with self.subTest(alias=invalid), self.assertRaises(ValueError):
+                await self.change("rename", token=self.tokens[0], alias=invalid)
+        self.assertEqual(self.control.state(), self.shared)
+
+    async def test_rate_sampling_resets_on_disconnect(self):
+        reader, writer, _ = await self.attach(1)
+        writer.write(submit(1, 2, 0, 3) + b"abc")
+        await self.completion(reader, 2, 3)
+        stats = self.control.export.traffic[1]
+        stats.sample(1.5, 0, 0)
+        self.assertEqual(stats.writeRate, 2.0)
+        stats.sample(1, 0, 3)
+        self.assertEqual(stats.writeRate, 0)
+        writer.write(submit(1, 3, 1, 3))
+        await self.completion(reader, 3, 3)
+        self.assertEqual(await read(reader, 3), b"abc")
+        async def wait_for_sample():
+            while not stats.readRate:
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(wait_for_sample(), TIMEOUT)
+        await close(writer)
+        await asyncio.wait_for(self.hw.handles["A"].closed.wait(), TIMEOUT)
+        self.assertEqual((stats.readRate, stats.writeRate, stats.read, stats.written), (0, 0, 3, 3))
+
+    async def test_short_reads_use_one_write_and_bulk_keeps_its_buffer(self):
+        writer = Mock()
+        writer.transport.get_write_buffer_size.return_value = 0
+        session = Session(1, Mock(), writer, Traffic())
+        for size in (1, 64, INLINE_LIMIT, INLINE_LIMIT + 1):
+            writer.reset_mock()
+            data = b"x" * size
+            req = Request(3, 1, True, 0, size, bytes(8), b"")
+            await session._respond(req, (), 0, Reply(0, size, data))
+            output = [call.args[0] for call in writer.write.call_args_list]
+            self.assertEqual(len(output), 1 if size <= INLINE_LIMIT else 2)
+            self.assertEqual(b"".join(output)[48:], data)
+            if size > INLINE_LIMIT:
+                self.assertIs(output[-1], data)
+
+    def counters(self, row):
+        values = row["traffic"].copy()
+        for field in ("readRate", "writeRate"):
+            self.assertGreaterEqual(values.pop(field), 0)
+        return values
 
     async def completion(self, reader, seq, size, status=0):
         expected = struct.pack("!II12xiiii12x", 3, seq, status, size, 0, -1)
@@ -93,8 +187,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         for handle in (first, second):
             await asyncio.wait_for(handle.reading.wait(), TIMEOUT)
         rows = self.control.state()["devices"]
-        self.assertEqual(rows[0]["traffic"], dict(read=2, written=2, requests=2, errors=0, connections=1))
-        self.assertEqual(rows[1]["traffic"], dict(read=0, written=0, requests=0, errors=0, connections=1))
+        self.assertEqual(self.counters(rows[0]), dict(read=2, written=2, requests=2, errors=0, connections=1))
+        self.assertEqual(self.counters(rows[1]), dict(read=0, written=0, requests=0, errors=0, connections=1))
 
         # Simulate slow native teardown. Withdrawing an export is immediate,
         # but re-import under a new busid must wait for the old physical claim.
@@ -128,8 +222,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(first.closed.wait(), TIMEOUT)
         await self.attach(3)
         rows = self.control.state()["devices"]
-        self.assertEqual(rows[0]["traffic"], dict(read=0, written=0, requests=0, errors=0, connections=1))
-        self.assertEqual(rows[1]["traffic"], dict(read=5, written=5, requests=2, errors=0, connections=1))
+        self.assertEqual(self.counters(rows[0]), dict(read=0, written=0, requests=0, errors=0, connections=1))
+        self.assertEqual(self.counters(rows[1]), dict(read=5, written=5, requests=2, errors=0, connections=1))
 
         listener = self.control.listener
         await self.change("revoke", token=a)
@@ -188,7 +282,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         writer.write(submit(1, seq + 5, 1, 4, ep=0, setup=setup))
         await self.completion(reader, seq + 5, 4)
         self.assertEqual(await read(reader, 4), bytes.fromhex("04 03 41 00"))
-        counters = self.control.state()["devices"][0]["traffic"]
+        counters = self.counters(self.control.state()["devices"][0])
         self.assertEqual(counters, dict(read=4, written=0, requests=2, errors=1, connections=1))
 
 

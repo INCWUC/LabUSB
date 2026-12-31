@@ -12,7 +12,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent / "mac"), str(HERE.parent / "tests")]
-from labusb.server import Exporter
+from labusb.server import Exporter, bus_id
 from test_server import Backend, DEVICES
 
 HOST = "127.0.0.1"
@@ -38,13 +38,14 @@ async def main():
     backend = Backend()
     devices = [DEVICES[0], replace(DEVICES[1], name="复合设备 Beta")]
     exporter = Exporter(backend, devices, HOST)
+    exporter.aliases[devices[0].key] = "左侧示波器"
     server = await asyncio.start_server(exporter.accept, HOST, 3240)
     try:
         async with server:
             probe = await output(HERE / "LabUSB.exe", "--probe", HOST)
             expected = [
-                dict(busid=f"1-{i}", vid=f"{dev.vid:04X}", pid=f"{dev.pid:04X}",
-                     name=dev.name, speed=dev.speed, interfaces=len(dev.interfaces))
+                dict(busid=bus_id(i, exporter.share_id), vid=f"{dev.vid:04X}", pid=f"{dev.pid:04X}",
+                     name=exporter.aliases.get(dev.key, dev.name), speed=dev.speed, interfaces=len(dev.interfaces))
                 for i, dev in enumerate(devices, 1)
             ]
             if json.loads(probe) != expected:
@@ -54,8 +55,9 @@ async def main():
             cli = Path(folder) / "USBip" / "usbip.exe"
             if cli.is_file():
                 listing = await output(cli, "list", "-r", HOST)
-                for dev in devices:
-                    if (f"/labusb/v2/{exporter.share_id}/{dev.name}" not in listing or
+                for dev, entry in zip(devices, expected):
+                    if (f"/labusb/v2/{exporter.share_id}/{entry['name']}" not in listing or
+                            entry["busid"] not in listing or
                             f"({dev.vid:04x}:{dev.pid:04x})" not in listing.lower()):
                         raise AssertionError(listing)
                 print("PASS usbip.exe list -r: same two devices")

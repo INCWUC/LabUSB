@@ -10,7 +10,7 @@ from mac.launch import SHA256, WHEEL
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "dist"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 WHEEL_URL = ("https://files.pythonhosted.org/packages/d4/64/"
              "d4b59444e4d3b6979aa5eb58840634465a24b41a9ab03dcf8434c9b89551/" + WHEEL)
 

@@ -2,7 +2,7 @@
 
 在 Mac 上接入多个 USB 设备，在局域网里的 Windows 电脑上使用原厂软件。适合把示波器、FPGA 下载器、串口板等放在同一张实验台上，按需从另一台电脑连接。
 
-**0.3.0 试用版** · macOS 13+ 原生应用 · Windows WPF 客户端 · USB/IP 1.1.1
+**0.4.0 试用版** · macOS 13+ 原生应用 · Windows WPF 客户端 · USB/IP 1.1.1
 
 ## 下载
 
@@ -10,9 +10,9 @@
 
 | 电脑 | 文件 | 首次使用 |
 | --- | --- | --- |
-| Mac，Apple 芯片或 Intel（推荐） | [Mac 通用版](https://github.com/INCWUC/LabUSB/releases/download/v0.3.0/LabUSB-Mac-universal2-0.3.0.zip) | 解压，把 LabUSB.app 拖进「应用程序」 |
-| Mac，仅 Intel 处理器 | [Intel 精简包](https://github.com/INCWUC/LabUSB/releases/download/v0.3.0/LabUSB-Mac-x86_64-0.3.0.zip) | 与通用版功能相同，任选一个 |
-| Windows 10/11 x64 | [Windows 客户端](https://github.com/INCWUC/LabUSB/releases/download/v0.3.0/LabUSB-Windows-0.3.0.zip) | 解压并运行 LabUSB.exe |
+| Mac，Apple 芯片或 Intel（推荐） | [Mac 通用版](https://github.com/INCWUC/LabUSB/releases/download/v0.4.0/LabUSB-Mac-universal2-0.4.0.zip) | 解压，把 LabUSB.app 拖进「应用程序」 |
+| Mac，仅 Intel 处理器 | [Intel 精简包](https://github.com/INCWUC/LabUSB/releases/download/v0.4.0/LabUSB-Mac-x86_64-0.4.0.zip) | 与通用版功能相同，任选一个 |
+| Windows 10/11 x64 | [Windows 客户端](https://github.com/INCWUC/LabUSB/releases/download/v0.4.0/LabUSB-Windows-0.4.0.zip) | 解压并运行 LabUSB.exe |
 
 Mac 在「关于本机」查看芯片类型。应用使用 SwiftUI 与 AppKit，内置独立的 USB 服务、Python 运行时和 libusb。**Mac 无需安装 Python、Homebrew 或其他运行环境。** 关闭主窗口后应用仍在菜单栏运行。
 
@@ -21,6 +21,15 @@ Mac 在「关于本机」查看芯片类型。应用使用 SwiftUI 与 AppKit，
 Mac 版采用本地临时签名，未经 Apple Developer ID 签名或公证，Windows 客户端也未签名。系统可能提示无法验证开发者。请核对项目来源和发布页中的 SHA-256，按 [Apple 的应用安全说明](https://support.apple.com/zh-cn/102445) 决定是否打开。无需关闭 SIP、Gatekeeper 或 Windows 签名验证。
 
 Windows 的自动发现和列表查询无需驱动。要接管设备，需要安装 [usbip-win2 的正式签名驱动](https://github.com/vadimgrn/usbip-win2/releases)，使用默认的 `%ProgramFiles%\USBip` 路径。已安装可用版本时跳过。安装会短暂重启本机 USB 集线器，请先结束关键操作并阅读[安装注意事项](https://github.com/vadimgrn/usbip-win2#install-usbip)。具体外设仍需要对应 Windows 驱动。
+
+## 从 0.3 升级
+
+结束采集或烧录，在 Windows 断开设备并退出两端旧程序，替换 Mac 和 Windows 应用。正常工作的 usbip-win2 驱动可继续使用。请重新查询设备，旧版总线号不会沿用。
+
+- **区分同型号设备**。点 Mac 设备名旁的铅笔，给两个相同的下载器分别起名，例如「主板」和「备板」。Windows 刷新后会显示别名。别名仅在本次物理连接期间保留，不会改写硬件，拔插或退出 Mac 程序后清除。
+- **查看实时流量**。Mac 显示已连接设备最近一秒的读写速度、累计字节和请求失败次数。速率按 USB 有效数据计算，不含网络协议开销。小回复会合并写入，减少短传输的系统调用。
+- **可选断线重连**。在 Windows 查询到共享列表后，先打开「断线重连」，再手动连接需要保护的设备。默认关闭，只对本次运行中明确连接并确认成功的设备生效。每台最多重试三次，等待间隔为 5、15、45 秒，实际时间还取决于自动刷新及网络状态。可随时取消等待或主动断开。
+- **防止连错设备**。仅在双方都升级到 0.4 后提供自动重连。客户端校验地址、会话、总线编号及硬件 ID。Mac 在接管时再次核对带会话标识的总线号。更换设备、拔插或重新开启共享后都需手动确认。自动重连只恢复 USB 连接，无法续传波形或继续烧录。
 
 ## 连接两台电脑
 
@@ -38,7 +47,7 @@ Windows 客户端示例，图中设备与地址为模拟数据。
 - 自动发现默认打开。Windows 大约每 5 秒向本地 IPv4 子网广播 UDP 3241 请求。Mac 单播回复本次请求的随机数、临时匹配码和可用状态。约 18 秒未响应的电脑会从附近列表移除。发现报文不包含主机名、USB 设备名称或序列号。
 - **匹配码便于区分电脑，不具备身份认证能力。** USB/IP 数据经 TCP 3240 明文传输。Mac 只向选定的 Windows 来源 IPv4 开放共享。请勿映射端口到公网，也不要在不受信任的网络上使用。
 - 发现开关与设备连接相互独立。关闭发现不会断开已连接的设备。访客 Wi-Fi、隔离网络或防火墙可能拦截广播。此时在 Mac 手填 Windows IPv4，再在 Windows 手填 Mac 共享界面显示的 IPv4。
-- 可在 Windows 打开「每 5 秒刷新」。网络恢复后检查设备并手动重连。只有地址、共享会话、总线号和硬件 ID 一致的设备才会沿用勾选。重启共享或拔插后需要重新选择。Windows 只记住最近成功查询的地址与发现偏好，详见 [Windows 说明](windows/README.md)。
+- 可在 Windows 打开「每 5 秒刷新」。未启用断线重连时，网络恢复后需要手动连接。Windows 只记住最近成功查询的地址与发现偏好，详见 [Windows 说明](windows/README.md)。
 
 ## 使用边界
 

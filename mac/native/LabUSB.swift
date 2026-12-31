@@ -7,6 +7,18 @@ enum LabUSBMain {
     @MainActor
     static func main() {
         signal(SIGPIPE, SIG_IGN)
+        #if LABUSB_PREVIEW
+        guard CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--preview" else {
+            fputs("Usage: preview --preview PATH.png\n", stderr)
+            exit(2)
+        }
+        do {
+            try renderPreview(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+        } catch {
+            fputs("Preview failed: \(error.localizedDescription)\n", stderr)
+            exit(1)
+        }
+        #else
         if CommandLine.arguments.contains("--self-test") {
             DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
                 fputs("Native helper self-test timed out\n", stderr)
@@ -25,8 +37,42 @@ enum LabUSBMain {
         application.setActivationPolicy(.regular)
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
+        #endif
     }
 }
+
+#if LABUSB_PREVIEW
+// CI-only rendering of this view's pixels. The window is never ordered on screen
+// and the app delegate, USB helper, discovery sockets and timers are never started.
+@MainActor
+private func renderPreview(to path: URL) throws {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    app.appearance = NSAppearance(named: .aqua)
+    let frame = NSRect(x: 0, y: 0, width: 1024, height: 672)
+    let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+    let content = Dashboard(model: ShareModel.preview())
+        .environment(\.colorScheme, .light)
+        .environment(\.locale, Locale(identifier: "zh-Hans"))
+        .frame(width: frame.width, height: frame.height)
+    let view = NSHostingView(rootView: content)
+    window.contentView = view
+    view.frame = frame
+    window.makeFirstResponder(nil)
+    view.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+    view.layoutSubtreeIfNeeded()
+    guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+        throw HostError(message: "Cannot allocate preview bitmap")
+    }
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    guard let png = bitmap.representation(using: .png, properties: [:]) else {
+        throw HostError(message: "Cannot encode preview")
+    }
+    try png.write(to: path, options: .atomic)
+    window.contentView = nil
+}
+#endif
 
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {

@@ -200,9 +200,13 @@
             <DockPanel Margin="20,0" LastChildFill="False">
                 <TextBlock Text="共享设备" FontWeight="SemiBold" FontSize="17"/>
                 <TextBlock x:Name="Counts" Margin="14,2,0,0" FontSize="13" Foreground="#546D7B"/>
+                <CheckBox x:Name="Reconnect" DockPanel.Dock="Right" FontSize="13" Margin="18,0,0,0"
+                          VerticalAlignment="Center" VerticalContentAlignment="Center" Foreground="#275965"
+                          ToolTip="仅支持 LabUSB 0.4 及以上。开启后，手动连接成功的设备可在本次会话内重连，最多 3 次。关闭此项或关闭刷新即可停止重试。"
+                          ToolTipService.ShowOnDisabled="True" IsEnabled="False" Content="断线重连" Cursor="Hand"/>
                 <CheckBox x:Name="Automatic" DockPanel.Dock="Right" FontSize="13" Margin="18,0,0,0"
                           VerticalAlignment="Center" VerticalContentAlignment="Center" Foreground="#275965"
-                          ToolTip="先手动查询一次。自动刷新只读取设备和端口，绝不会自动连接。"
+                          ToolTip="先手动查询一次。默认仅刷新设备和端口，开启断线重连后才会尝试恢复已登记的设备。"
                           Content="每 5 秒刷新" Cursor="Hand"/>
                 <TextBlock x:Name="Stamp" DockPanel.Dock="Right" FontSize="12" Foreground="#637989"/>
             </DockPanel>
@@ -247,15 +251,15 @@
                 </ListBox.ItemContainerStyle>
                 <ListBox.ItemTemplate>
                     <DataTemplate>
-                        <Grid Margin="20,0" Height="57">
+                        <Grid Margin="20,0" Height="60">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="36"/><ColumnDefinition Width="*"/><ColumnDefinition Width="115"/>
                                 <ColumnDefinition Width="124"/><ColumnDefinition Width="100"/><ColumnDefinition Width="114"/>
                             </Grid.ColumnDefinitions>
                             <CheckBox VerticalAlignment="Center" IsHitTestVisible="False" Focusable="False"
                                       IsChecked="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}, Mode=OneWay}"/>
-                            <TextBlock Grid.Column="1" Margin="0,0,10,0" Text="{Binding Name}" ToolTip="{Binding Name}" FontWeight="SemiBold"
-                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                            <StackPanel Grid.Column="1" Margin="0,0,10,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
                                         <Style.Triggers>
@@ -266,7 +270,19 @@
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
-                            <TextBlock Grid.Column="2" Text="{Binding Bus}" ToolTip="{Binding Bus}" Style="{StaticResource Mono}"/>
+                            <TextBlock Text="{Binding RetryHint}" FontSize="12" Foreground="#086E65" Margin="0,3,0,0">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Armed}" Value="False">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            </StackPanel>
+                            <TextBlock Grid.Column="2" Text="{Binding Slot}" ToolTip="{Binding Bus}" Style="{StaticResource Mono}"/>
                             <TextBlock Grid.Column="3" Text="{Binding HardwareId}" Style="{StaticResource Mono}"/>
                             <TextBlock Grid.Column="4" Text="{Binding Rate}" VerticalAlignment="Center" FontSize="13"/>
                             <Border Grid.Column="5" Padding="10,4" CornerRadius="10" VerticalAlignment="Center" HorizontalAlignment="Left">

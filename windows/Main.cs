@@ -21,7 +21,7 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("LabUSB")]
 [assembly: AssemblyProduct("LabUSB")]
 [assembly: AssemblyDescription("局域网 USB 设备客户端")]
-[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyVersion("0.4.0.0")]
 
 namespace LabUsb
 {
@@ -68,7 +68,8 @@ namespace LabUsb
         readonly Grid view;
         readonly TextBox host, local;
         readonly ListBox devices;
-        readonly CheckBox all, automatic;
+        readonly CheckBox all, automatic, reconnect;
+        readonly Reconnect retries = new Reconnect();
         readonly CheckBox discover;
         readonly ComboBox nearby;
         readonly DispatcherTimer discoveryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -80,9 +81,11 @@ namespace LabUsb
         readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         readonly RecentAddress recent;
         readonly Func<string, bool, Task<Snapshot>> query;
+        readonly Func<string, Device, bool, Task> change;
+        readonly Func<long> now;
         List<Device> rows = new List<Device>();
         string queriedHost, addresses, remembered;
-        bool busy, writing, closed, rebinding, offline;
+        bool busy, writing, closed, rebinding, offline, manualOnly;
         int generation;
 
         T Get<T>(string name) where T : FrameworkElement { return (T)view.FindName(name); }
@@ -91,10 +94,13 @@ namespace LabUsb
 
         public Dashboard() : this(new RecentAddress(), Snapshot.Query) { }
 
-        internal Dashboard(RecentAddress storage, Func<string, bool, Task<Snapshot>> reader)
+        internal Dashboard(RecentAddress storage, Func<string, bool, Task<Snapshot>> reader,
+            Func<string, Device, bool, Task> changer = null, Func<long> timerClock = null)
         {
             recent = storage;
             query = reader;
+            change = changer ?? ((ip, device, connect) => Driver.Change(ip, device, connect, Driver.Invoke));
+            now = timerClock ?? (() => clock.ElapsedMilliseconds);
             Title = "LabUSB   ·   局域网 USB 设备";
             Width = 948; Height = 716; MinWidth = 805; MinHeight = 626;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -103,6 +109,7 @@ namespace LabUsb
             host = Get<TextBox>("Host"); local = Get<TextBox>("Local");
             devices = Get<ListBox>("Devices"); all = Get<CheckBox>("All");
             automatic = Get<CheckBox>("Automatic"); forget = Get<Button>("Forget");
+            reconnect = Get<CheckBox>("Reconnect");
             refresh = Get<Button>("Refresh"); attach = Get<Button>("Attach"); detach = Get<Button>("Detach");
             nearby = Get<ComboBox>("Nearby");
             discover = Get<CheckBox>("Discover");
@@ -142,9 +149,12 @@ namespace LabUsb
             host.TextChanged += delegate {
                 SelectNearby();
                 generation++;
+                reconnect.IsChecked = false;
+                reconnect.IsEnabled = false;
                 if (queriedHost == null && !busy) return;
                 queriedHost = null;
                 automatic.IsChecked = false;
+                manualOnly = false;
                 automatic.IsEnabled = true;
                 offline = false;
                 local.Text = addresses;
@@ -170,12 +180,24 @@ namespace LabUsb
             detach.Click += async delegate { await Execute(false); };
             timer.Tick += async delegate { await Execute(null, true); };
             automatic.Checked += delegate { Schedule(); };
-            automatic.Unchecked += delegate { Schedule(); };
+            automatic.Unchecked += delegate { reconnect.IsChecked = false; Schedule(); };
+            reconnect.Checked += delegate {
+                automatic.IsChecked = true;
+                Note("仅为接下来手动连接成功的设备启用重连，每台最多重试 3 次。不会恢复烧录、写入或应用任务。", false);
+            };
+            reconnect.Unchecked += delegate {
+                retries.Clear();
+                foreach (var row in rows) row.RetryHint = null;
+                devices.Items.Refresh();
+                UpdateActions();
+                Note("已取消所有重连，现有连接不受影响。", false);
+            };
             Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) {
                 if (writing) { e.Cancel = true; Note("请等待当前设备操作结束。", false); }
             };
             Closed += delegate {
                 closed = true; timer.Stop(); discoveryTimer.Stop();
+                retries.Clear();
                 if (scanning != null) scanning.Cancel();
             };
         }
@@ -286,10 +308,13 @@ namespace LabUsb
             var selected = devices.SelectedItems.Cast<Device>().ToList();
             int add = selected.Count(x => x.CanAttach);
             int remove = selected.Count(x => x.Connected);
+            int cancel = selected.Count(x => x.Armed && !x.Connected);
             attach.IsEnabled = !busy && add > 0;
-            detach.IsEnabled = !busy && remove > 0;
+            detach.IsEnabled = !busy && remove + cancel > 0;
             attach.Content = add == 0 ? "连接所选" : "连接 " + add + " 台";
-            detach.Content = remove == 0 ? "断开所选" : "断开 " + remove + " 台";
+            detach.Content = cancel > 0 ? (remove > 0 ? "断开并取消" : "取消重连") :
+                remove == 0 ? "断开所选" : "断开 " + remove + " 台";
+            reconnect.Content = retries.Count == 0 ? "断线重连" : "断线重连 · " + retries.Count;
             Label("Selected").Text = selected.Count == 0 ? "点击设备行可多选" : "已选 " + selected.Count + " 台设备";
             all.IsEnabled = !writing && rows.Count > 0;
             all.IsChecked = selected.Count == 0 ? false : selected.Count == rows.Count ? true : (bool?)null;
@@ -299,6 +324,7 @@ namespace LabUsb
         {
             // Snapshot selections at commit time, including any checkmarks
             // changed while a background query was in flight.
+            foreach (var item in items) item.RetryHint = retries.Hint(item);
             bool unchanged = preserve && rows.Count == items.Count &&
                 rows.Zip(items, (a,b) => a.Session != null && a.SameRow(b)).All(same => same);
             if (!unchanged)
@@ -325,6 +351,16 @@ namespace LabUsb
             return !unchanged;
         }
 
+        void Writing(bool value)
+        {
+            writing = host.IsReadOnly = value;
+            nearby.IsEnabled = !value && nearby.Items.Count > 0;
+            forget.IsEnabled = devices.IsEnabled = !value;
+            automatic.IsEnabled = !value && !manualOnly;
+            reconnect.IsEnabled = !value && rows.Any(d => d.ScopedBus);
+            UpdateActions();
+        }
+
         internal async Task Execute(bool? connect, bool background = false)
         {
             if (closed || busy || (background && (connect.HasValue || automatic.IsChecked != true))) return;
@@ -334,16 +370,23 @@ namespace LabUsb
             catch (FormatException ex) { if (!background) { Note(ex.Message, true); host.Focus(); } return; }
 
             var targets = devices.SelectedItems.Cast<Device>()
-                .Where(d => connect == true ? d.CanAttach : d.Connected).ToList();
+                .Where(d => connect == true ? d.CanAttach : d.CanDisconnect).ToList();
             if (connect.HasValue && targets.Count == 0) return;
             var errors = new List<string>();
+            var successful = new List<Device>();
+            string recoveryResult = null;
+            int cancelled = targets.Count(d => !d.Connected);
+            bool register = connect == true && reconnect.IsChecked == true;
             int ticket = generation;
             bool sameHost = ip == queriedHost;
             busy = true;
             timer.Stop();
-            writing = host.IsReadOnly = connect.HasValue;
-            nearby.IsEnabled = !writing && nearby.Items.Count > 0;
-            forget.IsEnabled = devices.IsEnabled = !writing;
+            if (connect.HasValue)
+            {
+                // Stop all selected policies even if one operation fails.
+                foreach (var d in targets) retries.Forget(d);
+                Writing(true);
+            }
             refresh.IsEnabled = false;
             if (!background) refresh.Content = "处理中…";
             UpdateActions();
@@ -354,23 +397,44 @@ namespace LabUsb
                     int n = 0;
                     foreach (var d in targets)
                     {
-                        Note(String.Format("正在{0} {1}    ({2}/{3})", connect.Value ? "连接" : "断开", d.Bus, ++n, targets.Count), false);
-                        try { await Driver.Change(ip, d, connect.Value, Driver.Invoke); }
+                        if (connect == false && !d.Connected) continue;
+                        Note(String.Format("正在{0} {1}    ({2}/{3})", connect.Value ? "连接" : "断开", d.Slot, ++n, targets.Count), false);
+                        try { await change(ip, d, connect.Value); successful.Add(d); }
                         catch (Exception ex)
                         {
-                            errors.Add(d.Bus + "  " + ex.Message);
+                            errors.Add(d.Slot + "  " + ex.Message);
                             if (ex is TimeoutException) { errors.Add("已停止后续操作。"); break; }
                         }
                     }
-                    writing = host.IsReadOnly = false;
-                    nearby.IsEnabled = nearby.Items.Count > 0;
-                    forget.IsEnabled = devices.IsEnabled = true;
                 }
 
                 if (!background) Note("正在查询共享设备和本机连接…", false);
                 var state = await query(ip, background);
                 if (state.Local == null && !sameHost) state.Local = await Task.Run(() => LocalAddresses(ip));
                 if (closed || ticket != generation || (background && automatic.IsChecked != true)) return;
+                retries.Observe(ip, state, now());
+                var target = background && reconnect.IsChecked == true ? retries.Next(ip, state, now()) : null;
+                if (target != null)
+                {
+                    Writing(true);
+                    int attempt = retries.Attempt(target, now());
+                    string progress = target.Slot + "（" + attempt + "/" + Reconnect.Limit + "）";
+                    Note("正在重连 " + progress, false);
+                    try { await change(ip, target, true); }
+                    catch (Exception ex) { errors.Add("重连失败 " + progress + "  " + ex.Message); }
+                    state = await query(ip, true);
+                    retries.Observe(ip, state, now());
+                    bool restored = state.Online && state.Shared.Any(target.Matches) && state.Ports != null &&
+                        state.Ports.Any(p => p.Bus == target.Bus && p.HardwareId == target.HardwareId);
+                    if (restored) recoveryResult = "已重连 " + progress + "，请在原厂应用中检查任务状态。";
+                    else if (errors.Count == 0) errors.Add("未确认重连 " + progress + "，请检查 Mac 共享状态。");
+                    if (attempt == Reconnect.Limit)
+                    {
+                        string end = "该设备已达到重试上限，自动重连结束。";
+                        if (errors.Count == 0) recoveryResult += end;
+                        else errors.Add(end);
+                    }
+                }
                 bool wasOffline = offline;
                 offline = !state.Online;
                 queriedHost = ip;
@@ -378,8 +442,11 @@ namespace LabUsb
                 if (state.Online)
                 {
                     if (ip != remembered && recent.Store(ip)) remembered = ip;
-                    if (state.Legacy) automatic.IsChecked = false;
-                    automatic.IsEnabled = !state.Legacy;
+                    manualOnly = state.Legacy;
+                    if (manualOnly) automatic.IsChecked = false;
+                    automatic.IsEnabled = !manualOnly;
+                    reconnect.IsEnabled = state.Shared.Any(d => d.ScopedBus);
+                    if (!reconnect.IsEnabled) reconnect.IsChecked = false;
                 }
                 else errors.Add("无法读取 Mac 共享列表，" + state.QueryError);
 
@@ -391,14 +458,19 @@ namespace LabUsb
                 else
                 {
                     DriverBadge(true, "驱动就绪");
-                    if (connect.HasValue && errors.Count == 0)
-                        foreach (var d in targets)
+                    if (connect.HasValue)
+                        foreach (var d in successful)
+                        {
                             if (state.Ports.Any(p => p.Bus == d.Bus && p.HardwareId == d.HardwareId) != connect.Value)
-                                errors.Add(d.Bus + " 操作结果未确认，请刷新检查。");
+                                errors.Add(d.Slot + " 操作结果未确认，请刷新检查。");
+                            else if (register && !retries.Register(ip, d, state))
+                                errors.Add(d.Slot + " 共享身份无法确认，未启用重连。");
+                        }
                 }
                 var items = state.Rows(rows);
                 bool restarted = sameHost && state.Online && state.Shared.Count > 0 &&
                     rows.Any(d => d.Session != null && d.Session != state.Shared[0].Session);
+                if (restarted) reconnect.IsChecked = false;
                 bool disconnected = items.Any(d => d.CanAttach && rows.Any(r => r.Connected && d.Matches(r)));
                 bool changed = SetList(items,
                     state.Online ? "暂时没有共享设备" : "未能获取共享列表",
@@ -407,24 +479,28 @@ namespace LabUsb
                 if (offline) Label("Stamp").Text = "Mac 不可达";
                 string result = "仅在可信局域网使用。关闭窗口不会断开设备，完成后请手动断开。";
                 if (restarted) result = "Mac 共享会话已更换，请重新选择需要的设备。";
+                else if (recoveryResult != null) result = recoveryResult;
+                else if (connect == false && cancelled > 0)
+                    result = (successful.Count > 0 ? "已断开 " + successful.Count + " 台，" : "") +
+                        "已取消 " + cancelled + " 台设备的重连。";
                 else if (connect.HasValue) result = "已" + (connect.Value ? "连接 " : "断开 ") + targets.Count + " 台设备。";
+                else if (items.Any(d => d.Armed && d.CanAttach)) result = "有设备正在等待重连。选中并点击「取消重连」可停止重试。";
                 else if (wasOffline && !offline) result = "Mac 已恢复响应。请核对所选设备，按需重新连接。";
                 else if (disconnected) result = "有设备已断开。请核对所选设备，点击「连接」即可重试。";
                 if (state.Legacy) result += " 服务端未提供会话标识，仅支持手动刷新和选择。";
                 if (state.Online && ip != remembered) result += " 无法保存地址，请检查用户目录权限。";
-                if (!background || errors.Count != 0 || wasOffline || state.Legacy || changed)
+                if (!background || errors.Count != 0 || wasOffline || state.Legacy || changed || recoveryResult != null)
                     Note(errors.Count == 0 ? result : String.Join("\n", errors), errors.Count > 0);
             }
             catch (Exception ex) { if (!closed && ticket == generation) Note(ex.Message, true); }
             finally
             {
-                busy = writing = false;
+                busy = false;
                 if (!closed)
                 {
+                    if (writing) Writing(false);
                     refresh.Content = queriedHost == null ? "查询设备" : offline ? "重新查询" : "刷新设备";
-                    host.IsReadOnly = false;
-                    nearby.IsEnabled = nearby.Items.Count > 0;
-                    forget.IsEnabled = refresh.IsEnabled = devices.IsEnabled = true;
+                    refresh.IsEnabled = true;
                     UpdateActions();
                     Schedule();
                 }

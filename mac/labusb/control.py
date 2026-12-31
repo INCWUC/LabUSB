@@ -27,6 +27,7 @@ class Control:
         self.scan_lock = asyncio.Lock()
         self.scan_error = ""
         self.available = {}
+        self.aliases: dict[str, str] = {}
         self.export = None
         self.listener = None
         self.address = ""
@@ -68,12 +69,35 @@ class Control:
         if devices.keys() == self.available.keys():
             return
         self.available = devices
+        self.aliases = {k: label for k, label in self.aliases.items() if k in devices}
         self.version += 1
         if self.export:
             live = {id(d) for d in devices.values()}
             kept = [d for d in self.export.slots.values() if id(d) in live]
             if len(kept) != len(self.export.slots):
                 self.export.configure(kept, unplugged=True)
+            self._sync_aliases()
+
+    def _sync_aliases(self) -> None:
+        if self.export:
+            self.export.aliases = {self.available[k].key: label for k, label in self.aliases.items()}
+
+    def rename(self, token, alias) -> None:
+        if not isinstance(token, str) or token not in self.available:
+            raise ValueError("设备已移除，请重新选择")
+        if not isinstance(alias, str) or not alias.isprintable() or "/" in alias or "\\" in alias:
+            raise ValueError("别名不能包含斜杠、反斜杠或控制字符")
+        label = alias.strip(" ")
+        if len(label) > 32:
+            raise ValueError("别名最多 32 个字符")
+        if self.aliases.get(token, "") == label:
+            return
+        if label:
+            self.aliases[token] = label
+        else:
+            self.aliases.pop(token, None)
+        self._sync_aliases()
+        self.version += 1
 
     def state(self) -> dict:
         export = self.export
@@ -82,6 +106,7 @@ class Control:
         for token, dev in self.available.items():
             n = slots.get(id(dev))
             rows.append(dict(token=token, name=clean_name(dev.name) or "USB 设备",
+                             alias=self.aliases.get(token, ""),
                              code=f"{dev.vid:04X}:{dev.pid:04X}", location=dev.key,
                              interfaces=len(dev.interfaces), speed=dev.speed,
                              classes=sorted({dev.device_class, *(c for c, _, _ in dev.interfaces)} - {0}),
@@ -109,6 +134,7 @@ class Control:
             export = Exporter(self.hw, devices, peer)
             self.listener = await asyncio.start_server(export.accept, address, self.port)
             self.export, self.address = export, address
+        self._sync_aliases()
         self.version += 1
 
     async def revoke(self, token) -> None:
@@ -138,13 +164,15 @@ class Control:
         if action == "scan":
             await self.scan()
         async with self.lock:
-            if action in ("apply", "stop", "revoke"):
+            if action in ("apply", "stop", "revoke", "rename"):
                 if request.get("version") != self.version:
                     raise ValueError("设备列表已变化，请刷新后再试")
                 if action == "apply":
                     await self.apply(request.get("peer"), request.get("selected"))
                 elif action == "revoke":
                     await self.revoke(request.get("token"))
+                elif action == "rename":
+                    self.rename(request.get("token"), request.get("alias"))
                 else:
                     await self.stop()
             elif action == "discovery":

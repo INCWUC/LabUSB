@@ -7,6 +7,60 @@ const speeds = {1:"1.5 Mb/s", 2:"12 Mb/s", 3:"480 Mb/s", 5:"5 Gb/s", 6:"10 Gb/s+
 let state = null, working = false, polling = false, lost = false, generation = 0;
 const chosen = new Set();
 const views = new Map();
+const aliasDialog = byId("aliasDialog");
+const aliasInput = byId("aliasInput");
+let editing = null;
+let saveError = "";
+
+function aliasError(message) {
+  byId("aliasError").textContent = message;
+  byId("aliasError").hidden = !message;
+}
+function validateAlias() {
+  if (!editing) return false;
+  const current = state.devices.find(d => d.token === editing.token);
+  const value = aliasInput.value.replace(/^ +| +$/g, "");
+  const count = Array.from(value).length;
+  let error = "";
+  if (lost) error = "控制台已断开，请稍后重试。";
+  else if (!current) error = "设备已移除，请重新选择设备。";
+  else if (current.alias !== editing.alias) error = "别名已更改，请重新打开编辑窗口。";
+  else if (count > 32) error = "别名不能超过 32 个字符。";
+  else if (/[\/\\\p{C}\p{Z}]/u.test(value.replaceAll(" ", ""))) error = "别名不能包含斜杠、反斜杠或不可打印字符。";
+  aliasError(error || saveError);
+  byId("aliasCount").textContent = count + " / 32";
+  byId("aliasSave").disabled = working || !!error || value === (editing.alias || "");
+  byId("aliasClear").disabled = working || !aliasInput.value;
+  return !byId("aliasSave").disabled;
+}
+function editAlias(d) {
+  if (working || lost) return;
+  editing = d;
+  saveError = "";
+  byId("aliasDevice").textContent = d.name + " · " + d.location;
+  aliasInput.value = d.alias || "";
+  validateAlias();
+  aliasDialog.showModal();
+  aliasInput.select();
+}
+aliasInput.oninput = () => { saveError = ""; validateAlias(); };
+byId("aliasClear").onclick = () => {
+  aliasInput.value = "";
+  aliasInput.oninput();
+  aliasInput.focus();
+};
+byId("aliasCancel").onclick = () => aliasDialog.close();
+aliasDialog.oncancel = event => { if (working) event.preventDefault(); };
+aliasDialog.onclose = () => {
+  const node = views.get(editing.token);
+  editing = null;
+  if (node && !node.hidden) node.querySelector(".rename").focus();
+  else byId("filter").focus();
+};
+byId("aliasForm").onsubmit = event => {
+  event.preventDefault();
+  if (validateAlias()) request("rename", false, editing.token);
+};
 
 function notice(message) {
   byId("notice").textContent = message;
@@ -47,10 +101,13 @@ function bytes(value) {
 function updateTraffic(item, d) {
   const info = d.traffic;
   if (!info) return;
+  const rates = item.querySelector(".rates");
+  rates.hidden = !d.connected;
+  if (d.connected) rates.textContent = "读 " + bytes(info.readRate ?? 0) + "/s　写 " + bytes(info.writeRate ?? 0) + "/s";
   const meter = item.querySelector(".traffic");
   meter.classList.toggle("errors", info.errors > 0);
   meter.textContent = !info.connections ? "等待 Windows 连接"
-    : "读 " + bytes(info.read) + "　写 " + bytes(info.written) +
+    : "累计读 " + bytes(info.read) + "　写 " + bytes(info.written) +
       "　" + info.requests + " 次请求" + (info.errors ? "　失败 " + info.errors + " 次" : "");
 }
 function span(text, cls) {
@@ -69,33 +126,42 @@ function deviceRow(d) {
   box.value = d.token;
   box.checked = chosen.has(d.token);
   box.disabled = d.claimed;
-  box.setAttribute("aria-label", d.name + " · " + d.location);
+  const label = (d.alias || d.name) + " · " + d.location;
+  box.setAttribute("aria-label", label);
   box.onchange = () => {
     if (box.checked) chosen.add(d.token);
     else chosen.delete(d.token);
     buttons();
   };
-  const name = span(d.name, "name");
+  const name = span(d.alias || d.name, "name");
+  if (d.alias) name.append(span(d.name, "sub"));
   name.append(span(d.code + "  ·  " + d.location, "sub id"));
   const kind = d.classes.length > 1 ? "复合设备" : types[d.classes[0]] || "USB 设备";
   const spec = span(kind, "spec");
   spec.append(span(d.interfaces + " 接口 · " + (speeds[d.speed] || "未知"), "sub"));
-  item.dataset.search = [d.name, d.code, d.location, kind, d.bus].join(" ").toLowerCase();
+  item.dataset.search = [d.name, d.alias, d.code, d.location, kind, d.bus].join(" ").toLowerCase();
   const badge = d.connected ? span("已连接 · " + d.bus, "badge busy")
     : d.claimed ? span("切换中", "badge")
     : d.bus ? span("共享中 · " + d.bus, "badge on") : span("仅本机", "badge");
   row.append(box, name, spec, badge);
   if (d.error) row.append(span(d.error, "warning"));
-  item.append(row);
+  const rename = document.createElement("button");
+  rename.className = "plain rename";
+  rename.append(span(d.alias ? "编辑" : "设置", "aliasVerb"), span("别名", "aliasNoun"));
+  rename.setAttribute("aria-label", "编辑别名 · " + label);
+  rename.onclick = () => editAlias(d);
+  item.append(row, rename);
   if (d.bus) {
     const stats = document.createElement("div");
     stats.className = "activity";
     const release = document.createElement("button");
     release.className = "plain release";
     release.textContent = d.claimed ? "收回设备" : "停止共享";
-    release.setAttribute("aria-label", release.textContent + " · " + d.name);
+    release.setAttribute("aria-label", release.textContent + " · " + label);
     release.onclick = () => request("revoke", false, d.token);
-    stats.append(span("", "traffic"), release);
+    const data = document.createElement("div");
+    data.append(span("", "rates"), span("", "traffic"));
+    stats.append(data, release);
     item.append(stats);
   }
   return item;
@@ -145,13 +211,15 @@ function render(next, reset) {
       if (d.bus) chosen.add(d.token);
       else chosen.delete(d.token);
     }
-    if (!old || old.bus !== d.bus || old.connected !== d.connected ||
+    if (!old || old.alias !== d.alias || old.bus !== d.bus || old.connected !== d.connected ||
         old.claimed !== d.claimed || old.error !== d.error) {
       const replaced = deviceRow(d);
       const focus = node?.contains(document.activeElement);
+      const selector = document.activeElement.matches(".rename") ? ".rename" :
+        document.activeElement.matches(".release") ? ".release" : "input:not(:disabled)";
       node?.replaceWith(replaced);
       views.set(d.token, node = replaced);
-      if (focus) node.querySelector("input:not(:disabled), button")?.focus();
+      if (focus) (node.querySelector(selector) || node.querySelector(".rename")).focus();
     }
     if (list.children[i] !== node) list.insertBefore(node, list.children[i] || null);
     node.querySelector("input").checked = chosen.has(d.token);
@@ -160,10 +228,17 @@ function render(next, reset) {
   byId("empty").textContent = "暂未发现设备。请插入 USB 设备并允许 Mac 访问。";
   byId("empty").hidden = !!state.devices.length;
   filterDevices();
+  if (editing && !working) validateAlias();
 }
 async function request(action, auto = false, deviceToken = null) {
   if (working || (auto && polling)) return;
   const payload = {action, version: state?.version};
+  if (action === "rename") {
+    saveError = "";
+    payload.token = deviceToken;
+    payload.alias = aliasInput.value.replace(/^ +| +$/g, "");
+    aliasInput.readOnly = byId("aliasCancel").disabled = true;
+  }
   if (action === "discovery") payload.enabled = byId("discover").checked;
   if (action === "apply") {
     payload.peer = byId("peer").value.trim();
@@ -174,7 +249,7 @@ async function request(action, auto = false, deviceToken = null) {
   }
   if (action === "revoke") {
     const d = state.devices.find(d => d.token === deviceToken);
-    if (!d?.bus || !confirm("停止共享「" + d.name + "」？如果 Windows 正在使用这台设备，连接会立即中断。请先完成读写。")) return;
+    if (!d?.bus || !confirm("停止共享「" + (d.alias || d.name) + "」？如果 Windows 正在使用这台设备，连接会立即中断。请先完成读写。")) return;
     payload.token = deviceToken;
   }
   if (action === "stop" && state.devices.some(d => d.claimed) &&
@@ -183,6 +258,7 @@ async function request(action, auto = false, deviceToken = null) {
   if (auto) polling = true;
   else {
     working = true;
+    if (action === "rename") validateAlias();
     notice("");
     buttons();
     byId("devices").inert = true;
@@ -197,6 +273,7 @@ async function request(action, auto = false, deviceToken = null) {
     if (lost) notice("");
     lost = false;
     render(next, action === "stop" || action === "apply");
+    if (action === "rename") aliasDialog.close();
   } catch (error) {
     if (ticket !== generation) return;
     if (error instanceof TypeError) {
@@ -204,10 +281,15 @@ async function request(action, auto = false, deviceToken = null) {
       byId("status").textContent = "控制台已断开";
       byId("status").classList.remove("live");
       notice("无法连接本机服务。请检查启动终端，使用当前的完整链接重新打开。");
-    } else notice(error.message);
+    } else if (action !== "rename") notice(error.message);
+    if (action === "rename" && !lost) saveError = error.message;
   } finally {
     if (auto) polling = false;
     else working = false;
+    if (action === "rename") {
+      aliasInput.readOnly = byId("aliasCancel").disabled = false;
+      if (aliasDialog.open) validateAlias();
+    }
     byId("devices").inert = working || lost;
     buttons();
   }

@@ -9,7 +9,7 @@ try {
         '/r:System.Xaml.dll','/r:System.Web.Extensions.dll',
         "/r:$fx\WPF\PresentationCore.dll","/r:$fx\WPF\PresentationFramework.dll",
         "/r:$fx\WPF\WindowsBase.dll",'/resource:Main.xaml,Main.xaml',
-        'Main.cs','UsbIp.cs','Driver.cs','Refresh.cs','Discovery.cs')
+        'Main.cs','UsbIp.cs','Driver.cs','Refresh.cs','Discovery.cs','Reconnect.cs')
     & $csc '/target:winexe' '/out:LabUSB.exe' '/win32icon:LabUSB.ico' @common
     if ($LASTEXITCODE -ne 0) { throw 'LabUSB build failed.' }
     Write-Output "Built $PSScriptRoot\LabUSB.exe"

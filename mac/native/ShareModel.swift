@@ -39,7 +39,7 @@ final class ShareModel: ObservableObject {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return devices.filter { d in
             (!sharedOnly || d.shared) && (q.isEmpty ||
-                [d.name, d.code, d.location, d.bus].contains { $0.localizedCaseInsensitiveContains(q) })
+                [d.alias, d.name, d.code, d.location, d.bus].contains { $0.localizedCaseInsensitiveContains(q) })
         }
     }
     var canApply: Bool {
@@ -149,6 +149,13 @@ final class ShareModel: ObservableObject {
         request(Request(action: "discovery", enabled: enabled))
     }
 
+    func rename(_ device: USBDevice, to alias: String) {
+        guard !busy, !offline, let snap = snapshot,
+              snap.devices.contains(where: { $0.token == device.token }),
+              DeviceAlias.validationError(alias) == nil else { return }
+        request(Request(action: "rename", version: snap.version, token: device.token, alias: alias))
+    }
+
     func apply() {
         guard canApply, let snap = snapshot else { return }
         let chosen = devices.filter { selection.contains($0.token) }
@@ -156,7 +163,7 @@ final class ShareModel: ObservableObject {
                              selected: chosen.map(\.token), peer: target)
         let added = chosen.filter { !$0.shared }
         if !added.isEmpty {
-            let names = added.prefix(4).map(\.name).joined(separator: "、") +
+            let names = added.prefix(4).map(\.description).joined(separator: "、") +
                 (added.count > 4 ? " 等 \(added.count) 台设备" : "")
             let warning = "Windows 连接后将独占所选设备。请先推出已挂载的磁盘，并保留 Mac 所需的键鼠和网卡。"
             guard confirm("允许 \(target) 使用 \(names)？", detail: warning, action: "允许共享")
@@ -169,7 +176,7 @@ final class ShareModel: ObservableObject {
 
     func revoke(_ d: USBDevice) {
         guard let snap = snapshot,
-              confirm("停止共享「\(d.name)」？", detail: "这台设备的连接将立即中断，请先完成读写。",
+              confirm("停止共享「\(d.description)」？", detail: "这台设备的连接将立即中断，请先完成读写。",
                       action: "停止共享") else { return }
         request(Request(action: "revoke", version: snap.version, token: d.token))
     }
@@ -187,4 +194,29 @@ final class ShareModel: ObservableObject {
         pending = nil
         if let host { host.shutdown(completion) } else { completion() }
     }
+
+    #if LABUSB_PREVIEW
+    static func preview() -> ShareModel {
+        let scope = USBDevice(token: "a", name: "USB Test & Measurement Device", alias: "工作台示波器",
+                              code: "1ABC:0001", location: "1-3@5", bus: "1-1", error: "",
+                              interfaces: 1, speed: 3, classes: [254], connected: true, claimed: true,
+                              traffic: Traffic(read: 48168960, written: 81920, requests: 1286, errors: 0,
+                                               connections: 1, readRate: 2437120, writeRate: 32768))
+        let cable = USBDevice(token: "b", name: "FPGA Download Cable", alias: "主板 FPGA 下载器",
+                              code: "1ABC:0002", location: "1-4@6", bus: "1-2", error: "",
+                              interfaces: 2, speed: 3, classes: [255], connected: true, claimed: true,
+                              traffic: Traffic(read: 172032, written: 8912896, requests: 475, errors: 0,
+                                               connections: 1, readRate: 12288, writeRate: 663552))
+        let other = USBDevice(token: "c", name: "USB Audio Interface", alias: "",
+                              code: "1ABC:0003", location: "2-2@7", bus: "", error: "",
+                              interfaces: 3, speed: 2, classes: [1], connected: false, claimed: false,
+                              traffic: nil)
+        let model = ShareModel()
+        let pc = Peer(address: "192.168.0.28", code: "0A926C")
+        let nearby = Discovery(enabled: true, code: "D8B452", error: "", peers: [pc])
+        model.update(Snapshot(version: 1, peer: pc.address, address: "192.168.0.11", scanError: "",
+                              devices: [scope, cable, other], discovery: nearby), reset: true)
+        return model
+    }
+    #endif
 }

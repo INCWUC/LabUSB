@@ -111,14 +111,19 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         path = raw[:256].rstrip(b"\0")
         self.assertRegex(path, rb"^/labusb/v2/[a-f0-9]{16}/")
         self.assertEqual(path.split(b"/", 4)[4], dev.name.encode())
-        self.assertEqual(raw[256:288], f"1-{slot}".encode().ljust(32, b"\0"))
+        # Independently derive the expected wire ID from the exposed path.
+        suffix = bytes.fromhex(path.split(b"/", 4)[3].decode())[:6]
+        expected = f"1-{slot}" + "".join(f".{n:03d}" for n in suffix)
+        self.assertEqual(raw[256:288], expected.encode().ljust(32, b"\0"))
         self.assertEqual(struct.unpack("!3I3H6B", raw[288:]),
                          (1, slot, dev.speed, dev.vid, dev.pid, dev.bcd,
                           0, 0, 0, 1, 1, len(dev.interfaces)))
 
     async def attach(self, slot, status=0, *, dev=None):
         reader, writer = await self.connect()
-        writer.write(bytes.fromhex("0111 8003 00000000") + f"1-{slot}".encode().ljust(32, b"\0"))
+        suffix = bytes.fromhex(self.exporter.share_id)[:6]
+        bus = f"1-{slot}" + "".join(f".{n:03d}" for n in suffix)
+        writer.write(bytes.fromhex("0111 8003 00000000") + bus.encode().ljust(32, b"\0"))
         self.assertEqual(await read(reader, 8), struct.pack("!HHI", 0x111, 3, status))
         if status:
             await self.expect_eof(reader)

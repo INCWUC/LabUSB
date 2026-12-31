@@ -25,10 +25,10 @@
         <button id="scan" class="plain"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-1.8 6M20 5v6h-6"/></svg>刷新列表</button>
       </div>
       <div class="tools">
-        <input type="search" id="filter" placeholder="搜索名称、VID、PID 或 USB 位置" aria-label="搜索 USB 设备">
+        <input type="search" id="filter" placeholder="搜索名称、别名、VID、PID 或 USB 位置" aria-label="搜索 USB 设备">
         <label><input type="checkbox" id="sharedOnly">仅看已共享</label>
       </div>
-      <div class="headers"><span>设备名称与硬件 ID</span><span>接口信息</span><span>共享状态</span></div>
+      <div class="headers"><span>设备名称与硬件 ID</span><span>接口信息</span><span>共享状态</span><span>别名</span></div>
       <div id="devices" aria-label="USB 设备列表"></div>
       <div id="empty">正在读取 USB 设备…</div>
       <div id="noMatch" hidden>没有匹配的设备。<button class="plain" id="clear">清除筛选</button></div>
@@ -56,9 +56,24 @@
   <details><summary>使用提示</summary>
     <p>开始共享后，在 Windows 端填入 Mac 地址并刷新，勾选一台或多台设备后连接。新插入的设备需要在此勾选并更新共享。</p>
     <p>若设备被占用，先退出 Mac 上正在使用它的应用。键鼠、USB 网卡和存储设备在连接后会离开 Mac，请保留备用输入和网络，并先推出已挂载的磁盘。</p>
-    <p>读写量从本次开始共享该设备时累计，反映 USB 有效数据，不含网络包头。失败次数也包含驱动枚举时设备拒绝的请求。</p>
+    <p>连接后显示近期读写速率。读写量从本次开始共享该设备时累计，反映 USB 有效数据，不含网络包头。失败次数也包含驱动枚举时设备拒绝的请求。</p>
     <p>正常退出前请先在 Windows 上结束读写并断开连接。Windows 无响应时，可在这里单独收回设备。关闭页面后仍会检查拔插，按终端 Control+C 可退出服务。</p>
   </details>
 </main>
+<dialog id="aliasDialog" aria-labelledby="aliasTitle">
+  <form id="aliasForm">
+    <h2 id="aliasTitle">编辑设备别名</h2>
+    <p id="aliasDevice"></p>
+    <label class="bar" for="aliasInput">别名 <span id="aliasCount"></span></label>
+    <input id="aliasInput" autofocus autocomplete="off" placeholder="例如 工作台左侧" aria-describedby="aliasHint aliasError">
+    <p id="aliasHint">Windows 刷新列表后可见。别名仅对本次连接有效，拔插或重启服务后清除。留空可恢复原名。</p>
+    <p id="aliasError" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" class="plain" id="aliasClear">清空</button>
+      <button type="button" id="aliasCancel">取消</button>
+      <button type="submit" id="aliasSave">保存</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

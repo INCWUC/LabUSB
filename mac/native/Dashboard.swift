@@ -76,7 +76,7 @@ private struct DeviceList: View {
                         .disabled(model.offline || model.busy)
                 }
                 HStack(spacing: 14) {
-                    TextField("搜索名称、VID、PID 或 USB 位置", text: $model.search)
+                    TextField("搜索别名、设备名称、VID、PID 或位置", text: $model.search)
                         .textFieldStyle(.roundedBorder)
                     Toggle("仅已共享", isOn: $model.sharedOnly)
                         .toggleStyle(.checkbox)
@@ -94,7 +94,7 @@ private struct DeviceList: View {
                             Divider()
                         }
                     }
-                }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
             HStack {
@@ -130,6 +130,7 @@ private struct DeviceList: View {
 private struct DeviceRow: View {
     let device: USBDevice
     @ObservedObject var model: ShareModel
+    @State private var editing = false
 
     private var checked: Binding<Bool> {
         Binding(get: { model.selection.contains(device.token) }, set: { value in
@@ -143,30 +144,56 @@ private struct DeviceRow: View {
         if device.claimed { return "切换中" }
         return device.shared ? "共享中" : "仅本机"
     }
+    private var statusColor: Color {
+        if device.connected { return jade }
+        return device.shared ? .blue : .secondary
+    }
+
     var body: some View {
-        HStack(spacing: 12) {
-            Toggle(device.name, isOn: checked).labelsHidden().toggleStyle(.checkbox)
+        HStack(alignment: .top, spacing: 12) {
+            Toggle(device.displayName, isOn: checked).labelsHidden().toggleStyle(.checkbox)
                 .disabled(device.claimed || model.busy)
+                .padding(.top, 8)
             Image(systemName: device.symbol)
-                .font(.title3).frame(width: 24).foregroundColor(.secondary)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(device.name).fontWeight(.semibold).lineLimit(1).help(device.name)
+                .font(.title3).frame(width: 34, height: 34)
+                .foregroundColor(statusColor)
+                .background(statusColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: device.displayName)
+                        .fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
+                    Button { editing = true } label: {
+                        Image(systemName: "pencil").frame(width: 20, height: 18)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(model.busy || model.offline)
+                    .accessibilityLabel("编辑设备别名")
+                    .help("设置或清除设备别名")
+                    .popover(isPresented: $editing) {
+                        AliasEditor(device: device, model: model)
+                    }
+                }
+                if !device.alias.isEmpty {
+                    Text(verbatim: device.name).font(.callout).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text("\(device.code)  ·  \(device.location)  ·  \(device.interfaces) 接口  \(device.rate)")
-                    .monospacedDigit().font(.caption).foregroundColor(.secondary).lineLimit(1)
-                    .truncationMode(.middle)
+                    .monospacedDigit().font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 if let traffic = device.traffic, traffic.connections > 0 {
-                    Text(traffic.summary).font(.caption).monospacedDigit()
-                        .foregroundColor(traffic.errors > 0 ? .orange : .secondary)
+                    TransferInfo(traffic: traffic, live: device.connected)
                 }
                 if !device.error.isEmpty {
                     Text(device.error).font(.caption).foregroundColor(.orange)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .trailing, spacing: 6) {
+            VStack(alignment: .trailing, spacing: 8) {
                 Text(device.shared ? "\(status) · \(device.bus)" : status)
-                    .font(.callout.weight(.medium))
-                    .foregroundColor(device.connected ? jade : .secondary)
+                    .font(.caption.weight(.semibold)).monospacedDigit()
+                    .foregroundColor(statusColor)
+                    .padding(.vertical, 4).padding(.horizontal, 9)
+                    .background(statusColor.opacity(0.09), in: Capsule())
                 if device.shared {
                     Button(device.claimed ? "收回设备" : "停止共享") { model.revoke(device) }
                         .buttonStyle(.link).font(.caption).disabled(model.busy)
@@ -175,6 +202,95 @@ private struct DeviceRow: View {
         }
         .padding(.horizontal, 18).padding(.vertical, 15)
         .background(checked.wrappedValue ? jade.opacity(0.07) : Color.clear)
+    }
+}
+
+@MainActor
+private struct TransferInfo: View {
+    let traffic: Traffic
+    let live: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if live {
+                HStack(spacing: 16) {
+                    Label("读 \(Traffic.size(traffic.readRate))/s", systemImage: "arrow.down")
+                        .foregroundColor(traffic.readRate > 0 ? jade : .secondary)
+                    Label("写 \(Traffic.size(traffic.writeRate))/s", systemImage: "arrow.up")
+                        .foregroundColor(traffic.writeRate > 0 ? .blue : .secondary)
+                }.font(.callout.weight(.medium))
+            }
+            Text(traffic.summary).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if traffic.errors > 0 {
+                Label("失败 \(traffic.errors) 次", systemImage: "exclamationmark.triangle")
+                    .foregroundColor(.orange)
+                    .help("失败次数也包含设备在枚举期间拒绝的请求。")
+            }
+        }
+        .font(.caption).monospacedDigit()
+        .padding(.top, 3)
+        .help("速率为最近一段时间的 USB 有效数据量，累计值从本次共享开始计算。")
+    }
+}
+
+@MainActor
+private struct AliasEditor: View {
+    let device: USBDevice
+    @ObservedObject var model: ShareModel
+    @State private var draft: String
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+
+    init(device: USBDevice, model: ShareModel) {
+        self.device = device
+        self.model = model
+        _draft = State(initialValue: device.alias)
+    }
+
+    private var value: String { draft.trimmingCharacters(in: CharacterSet(charactersIn: " ")) }
+    private var validation: String? { DeviceAlias.validationError(value) }
+    private var canSave: Bool { !model.busy && value != device.alias && validation == nil }
+
+    private func save() {
+        guard canSave else { return }
+        model.rename(device, to: value)
+        dismiss()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("设备别名").font(.headline)
+            Text(verbatim: device.name).fixedSize(horizontal: false, vertical: true)
+            Text("\(device.code)  ·  \(device.location)")
+                .font(.caption).foregroundColor(.secondary).monospacedDigit()
+            HStack {
+                TextField("左侧下载器", text: $draft)
+                    .textFieldStyle(.roundedBorder).focused($focused).onSubmit(save)
+                Text("\(value.unicodeScalars.count)/\(DeviceAlias.limit)")
+                    .font(.caption).foregroundColor(.secondary).monospacedDigit()
+            }
+            if let validation {
+                Text(validation).font(.caption).foregroundColor(.orange)
+            } else {
+                Text("Windows 刷新后可见。拔下设备或退出 Mac 应用后，别名会自动清除。")
+                    .font(.callout).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if !device.alias.isEmpty {
+                    Button("清除别名") {
+                        model.rename(device, to: "")
+                        dismiss()
+                    }.disabled(model.busy)
+                }
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存", action: save).keyboardShortcut(.defaultAction).disabled(!canSave)
+            }
+        }
+        .padding(18).frame(width: 344)
+        .onAppear { focused = true }
     }
 }
 

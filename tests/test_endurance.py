@@ -8,7 +8,7 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 
 from labusb.model import Device, Reply
-from labusb.server import Exporter
+from labusb.server import Exporter, bus_id
 
 
 SIZES = (0, 1, 63, 512, 4097, 65536, 131101)
@@ -101,7 +101,7 @@ class EnduranceTests(unittest.IsolatedAsyncioTestCase):
     async def attach(self, slot, device):
         reader, writer = await asyncio.open_connection(*self.address)
         self.writers.add(writer)
-        bus = f"1-{slot}".encode()
+        bus = bus_id(slot, self.export.share_id).encode()
         writer.write(struct.pack("!HHI32s", 0x111, 0x8003, 0, bus))
         self.assertEqual(await reader.readexactly(8), bytes.fromhex("0111 0003 00000000"))
         raw = await reader.readexactly(312)

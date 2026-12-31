@@ -16,6 +16,28 @@ namespace LabUsb
         public string Vid { get; set; }
         public string Pid { get; set; }
         public string Session { get; set; }
+        public string RetryHint { get; set; }
+        public bool Armed { get { return !String.IsNullOrEmpty(RetryHint); } }
+        public bool CanDisconnect { get { return Connected || Armed; } }
+        public string Slot { get { return ScopedBus ? Bus.Split('.')[0] : Bus; } }
+        // 0.4 ties IMPORT to this export using the first six session bytes.
+        // Older numeric USB/IP IDs remain valid for manual operations only.
+        public bool ScopedBus
+        {
+            get
+            {
+                if (Session == null || !Regex.IsMatch(Session, @"\A[0-9a-f]{16}\z") || !UsbIp.ValidBus(Bus))
+                    return false;
+                string[] parts = Bus.Split('.');
+                ushort slot;
+                if (parts.Length != 7 || !parts[0].StartsWith("1-", StringComparison.Ordinal) ||
+                    parts[0][2] == '0' || !UInt16.TryParse(parts[0].Substring(2), out slot)) return false;
+                for (int i = 0; i < 6; i++)
+                    if (parts[i + 1] != Convert.ToByte(Session.Substring(2*i, 2), 16).ToString("D3",
+                        System.Globalization.CultureInfo.InvariantCulture)) return false;
+                return true;
+            }
+        }
         public bool Offline { get; set; }
         public int Interfaces { get; set; }
         public int Speed { get; set; }
@@ -36,7 +58,8 @@ namespace LabUsb
 
         public bool SameRow(Device other)
         {
-            return Matches(other) && Name == other.Name && Port == other.Port && Speed == other.Speed &&
+            return Matches(other) && Name == other.Name && RetryHint == other.RetryHint &&
+                Port == other.Port && Speed == other.Speed &&
                 Interfaces == other.Interfaces && Offline == other.Offline && StatusKnown == other.StatusKnown;
         }
 
